@@ -7,7 +7,7 @@
 | Author | [Alexander H.](mailto:alexanderh@seinetwork.io) |
 | Type | Standard (Core) |
 | Created | 10/26/2026 |
-| Status | Draft |
+| Status | Activated |
 | Comments | https://github.com/sei-protocol/sips/discussions/19 |
 
 ## **Abstract**
@@ -46,6 +46,8 @@ In this SIP, H is the block in which the proposal executes, at the end of its vo
 - A redelegation away from a validator that is still unbonding inherits that validator's completion time, which may be a 21-day one. A redelegation away from an unbonded validator completes immediately, as it does today.
 
 An entry's completion time is fixed when the entry is created and is never recalculated. Entries with both unbonding times therefore exist side by side until X + 21 days. The chain releases entries in order of completion time, so a 7-day entry created after H can complete before a 21-day entry created earlier. Integrators should read completion times from the chain rather than compute them.
+
+On pacific-1, H is block 246214432, where governance proposal 131 executed. X is 15:37:37 UTC on 11/30/2026, so X + 21 days is 15:37:37 UTC on 12/21/2026.
 
 ### **Default Trust Period for State Sync**
 
