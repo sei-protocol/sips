@@ -1,9 +1,9 @@
-**SIP-5: Post-Quantum Authorization for EVM Accounts**
+**SIP-5: Post-Quantum Authorization for EVM Accounts and Validators**
 
 | SIP Number | 5 |
 | ----- | ----- |
-| Title | Post-Quantum Authorization for EVM Accounts |
-| Description | Adds post-quantum key binding, account level cutover, and a global classical signature cutoff for EVM accounts. |
+| Title | Post-Quantum Authorization for EVM Accounts and Validators |
+| Description | Adds post-quantum authorization and cutoffs for EVM accounts and validator consensus signatures, plus inactive SLH-DSA key registration. |
 | Author | [Maja Lie](mailto:maja@seinetwork.io) and [Benjamin Marsh](mailto:ben@seinetwork.io)  |
 | Reviewer | [Philip Su](mailto:philip@seinetwork.io)           |
 | Type | Standard (Core) |
@@ -25,6 +25,8 @@ The design retains an algorithm identifier so that later protocol upgrades can a
 New post-quantum accounts may be created and funded atomically after the cutoff through a sponsored transaction. 
 A deterministic key derived registration path is also specified, but it is vulnerable to permanent dust griefing if its address is revealed before the binding is finalized. 
 The cutoff therefore ends new classical EOA creation without ending EOA onboarding.
+Validators separately rotate their consensus keys from Ed25519 to ML-DSA-44. A validator cutoff ends classical consensus signing after the active validator set has migrated.
+Users and validator operators may also pre-register SLH-DSA keys, which remain inactive under this SIP.
 
 
 This mechanism is intended to be deployed well before a cryptographically relevant quantum computer exists. 
@@ -34,13 +36,14 @@ It provides a controlled migration path and an emergency cutoff that can be acti
 
 A quantum migration performed only after a credible attack becomes public would be a race between account holders and attackers. The migration mechanism therefore needs to exist before the emergency.
 
-The proposal has five objectives.
+The proposal has six objectives.
 
 1. Existing EVM addresses and their state must survive the transition.
 2. Account holders must be able to migrate before a global cutoff.
 3. Validators must be able to verify post-quantum transactions through one address indexed lookup and one signature verification.
 4. The protocol must preserve an onboarding path after classical EOAs are disabled.
-5. The first deployment must be narrow enough to implement, audit, benchmark, and integrate into wallets before it is needed.
+5. Validator operators must be able to rotate consensus keys without losing their staking identity or delegations.
+6. The first deployment must be narrow enough to implement, audit, benchmark, and integrate into wallets before it is needed.
 
 A registry is used because changing the EVM address width or replacing the account model would affect wallets, contracts, explorers, indexers, custody systems, and every 
 address based integration. This SIP does not claim that a 20 byte registry backed account is the final post-quantum account model. It provides continuity while a longer term model is developed.
@@ -49,9 +52,9 @@ address based integration. This SIP does not claim that a 20 byte registry backe
 
 This SIP considers an attacker that can recover a secp256k1 private key from an exposed public key within a time relevant to transaction authorization. 
 The attacker may observe the public mempool, submit competing transactions, and exploit any account that still accepts a classical signature.
-The attacker is assumed not to break ML-DSA-44, the collision and preimage properties of Keccak used by this SIP beyond the generic quantum bounds discussed below, or the consensus and governance mechanisms that activate the transition.
-This is an EVM account authorization proposal and it does not by itself make Sei post-quantum secure. Consensus keys and other protocol keys require separate migration plans. 
-We consider consensus out of scope for this work due to the ability to upgrade consensus keys at short notice and the ability to move to signatureless consensus protocols.
+The attacker may also recover an exposed Ed25519 validator consensus key and forge proposals, votes, or historical consensus evidence.
+The attacker is assumed not to break ML-DSA-44, the collision and preimage properties of Keccak used by this SIP beyond the generic quantum bounds discussed below, or the governance mechanisms that activate the transition.
+This SIP covers validator consensus signatures as well as EVM account authorization, but does not by itself make Sei post-quantum secure. Validator operator accounts, governance, bridges, oracles, and contract authentication require their own migration where they still rely on classical signatures.
 A global EOA cutoff is useful only if those systems remain secure or have also migrated.
 
 ## **Scope**
@@ -60,6 +63,8 @@ This SIP specifies:
 
 - the post-quantum binding stored for an EVM address;
 - the initial ML-DSA-44 algorithm profile;
+- post-quantum validator consensus keys, rotation, signing, and a validator cutoff;
+- pre-registration of SLH-DSA keys for EVM accounts and validator operators without enabling SLH-DSA authorization;
 - initial registration and key rotation;
 - sponsored registration for accounts that do not yet hold funds;
 - account level activation in `SOLO` or `DUAL` mode;
@@ -78,7 +83,7 @@ This SIP does not specify:
 - recovery of an account that misses the cutoff;
 - recovery after loss of the active post-quantum key;
 - a zero-knowledge migration proof that hides a classical public key;
-- migration of consensus, governance, bridge, oracle, or contract level authentication;
+- migration of validator operator accounts, governance, bridge, oracle, or contract level authentication;
 - signature aggregation or a final high throughput post-quantum transaction format;
 - seizure, forfeiture, or sweeping of state held by an inoperable account.
 
@@ -95,20 +100,32 @@ All integers are unsigned and use the canonical RLP integer encoding unless stat
 | --- | --- | --- |
 | `PQ_AUTH_TX_TYPE` | `0x70` | EIP-2718 type byte for `PQAuthTx` |
 | `SET_PQ_KEY_TX_TYPE` | `0x71` | EIP-2718 type byte for `SetPQKeyTx` |
+| `CREATE_PQ_ACCOUNT_TX_TYPE` | `0x72` | EIP-2718 type byte for `CreatePQAccountTx` |
+| `REGISTER_SLH_KEY_TX_TYPE` | `0x73` | EIP-2718 type byte for user `RegisterSLHKeyTx` |
 | `ML_DSA_44_ID` | `0x01` | Algorithm identifier for FIPS 204 ML-DSA-44 |
+| `SLH_SHA2_192S_PRE_ID` | `0x01` | User key pre-registration profile; not an active authorization algorithm |
+| `SLH_SHA2_192F_PRE_ID` | `0x02` | Validator key pre-registration profile; not an active consensus key type |
 | `SOLO` | `0x00` | Post-quantum only account activation |
 | `DUAL` | `0x01` | Classical and post-quantum account activation |
 | `NO_CUTOFF` | `2^64 - 1` | Sentinel meaning that no global cutoff is scheduled |
 | `PQADDR_TAG` | ASCII `SEI_PQ_ADDR_V1__` | 16 byte post-quantum address domain tag |
 | `PQCREATE_TAG` | ASCII `SEI_PQ_CREATE_V1` | 16-byte assigned-address derivation tag |
 | `SIP5_ML_DSA_CONTEXT` | ASCII `SEI_SIP_5_V1` | FIPS 204 context for every ML-DSA operation in this SIP |
+| `SIP5_SLH_PRE_CONTEXT` | ASCII `SEI_SIP_5_SLH_PRE_V1` | FIPS 205 context for SLH-DSA registration proofs only |
 | `SIP5_AUTH_PREFIX` | Defined below | EIP-191-style prefix for non-transaction authorization messages |
 | `AUTH_KIND_BIND` | `0x01` | Binding authorization message kind |
 | `AUTH_KIND_POP` | `0x02` | Binding proof-of-possession message kind |
 | `AUTH_KIND_7702` | `0x03` | EIP-7702 authorization message kind |
 | `AUTH_KIND_CREATE_POP` | `0x04` | Atomic account creation proof-of-possession message kind |
+| `AUTH_KIND_VAL_SIGN` | `0x05` | Validator consensus signature message kind |
+| `AUTH_KIND_VAL_ROTATE` | `0x06` | Validator consensus key rotation authorization kind |
+| `AUTH_KIND_VAL_POP` | `0x07` | Validator consensus key proof-of-possession kind |
+| `AUTH_KIND_SLH_USER_BIND` | `0x08` | User SLH-DSA pre-registration authorization kind |
+| `AUTH_KIND_SLH_USER_POP` | `0x09` | User SLH-DSA pre-registration proof-of-possession kind |
+| `AUTH_KIND_SLH_VAL_BIND` | `0x0a` | Validator SLH-DSA pre-registration authorization kind |
+| `AUTH_KIND_SLH_VAL_POP` | `0x0b` | Validator SLH-DSA pre-registration proof-of-possession kind |
 
-A future change to any of these bytes requires a new transaction version and cannot reinterpret transactions already signed under this SIP.
+A future change to any listed byte or context string requires a new transaction, registration, or consensus signing version as applicable. No version may reinterpret a message already signed under this SIP.
 
 `SIP5_AUTH_PREFIX` is the exact concatenation:
 
@@ -120,7 +137,7 @@ ASCII("SEI_SIP_5_AUTH_V1")
 ```
 
 Its first 22 bytes are an EIP-191 version `0x00` envelope with the all zero address as the native protocol validator identifier. 
-It is followed by the exact 17 ASCII bytes `SEI_SIP_5_AUTH_V1`, one authorization kind byte, and the message specific RLP payload. 
+It is followed by the exact 17 ASCII bytes `SEI_SIP_5_AUTH_V1`, one authorization kind byte, and the message specific RLP payload. The validator message kinds below use the same envelope and cannot be interpreted as EVM transaction authorizations. 
 No implementation may substitute a Unicode string, a length prefixed string, a hash of the string, or a null terminated string.
 
 While this SIP is active, Sei MUST NOT assign `0x19` as an EIP-2718 transaction type. 
@@ -134,6 +151,8 @@ The network stores the following consensus parameters.
 | --- | --- |
 | `H_reg` | First block height at which registration and `PQAuthTx` are valid |
 | `H_Q` | First block height at which classical only EOA authorization is disabled |
+| `H_V` | First block height at which classical validator consensus keys are disabled |
+| `G_validator_notice` | Minimum notice, in blocks, before the validator cutoff |
 | `AllowedPQAlgorithms` | Algorithms whose consensus verifiers are enabled |
 | `AlgorithmDeprecations` | Map from a deprecated algorithm identifier to its deprecation height |
 | `G_deprecate` | Minimum algorithm deprecation notice in blocks |
@@ -143,7 +162,7 @@ The network stores the following consensus parameters.
 | `MaxPQCreateProbes` | Maximum candidate addresses examined by one `CreatePQAccountTx` |
 
 
-`H_req` MUST be less than or equal to `H_Q`. `H_Q` MAY initially equal `NO_CUTOFF`, allowing the migration mechanism to be deployed without scheduling the global cutoff.
+`H_reg` MUST be less than or equal to `H_Q`. `H_Q` and `H_V` MAY initially equal `NO_CUTOFF`, allowing the migration mechanism to be deployed without scheduling either cutoff. `H_V` MUST NOT take effect before validator key registration and rotation are enabled at `H_reg`.
 
 Let `h` be the execution height of a governance update. Setting `H_Q` from `NO_CUTOFF` to a finite height, or replacing a finite `H_Q` with a lower height, is valid only if:
 
@@ -157,14 +176,14 @@ An emergency bypass of `G_cutoff_notice` is also outside the scope of this SIP.
 A reduction in `G_cutoff_notice` itself MUST be announced under the old value and MUST NOT take effect earlier than `h + old_G_cutoff_notice`. 
 A governance action MUST NOT reduce `G_cutoff_notice` and rely on the reduced value to schedule an earlier cutoff in the same proposal or activation batch.
 
-The activation release MUST fix nonzero values for `G_cutoff_notice` and `G_deprecate`, and a positive value for `MaxPQCreateProbes`, before this SIP can move to Final.
+The activation release MUST fix nonzero values for `G_cutoff_notice`, `G_validator_notice`, and `G_deprecate`, and a positive value for `MaxPQCreateProbes`, before this SIP can move to Final.
 
 An algorithm can appear in `AllowedPQAlgorithms` only after its exact encoding, verification procedure, test vectors, and gas schedule have been implemented by every consensus client. 
 Governance can enable an implemented algorithm but governance alone cannot define a new verifier.
 
 ### **Initial ML-DSA-44 Profile**
 
-The initial deployment MUST include exactly one algorithm identifier:
+The initial deployment MUST include exactly one active EOA authorization algorithm identifier. The SLH-DSA pre-registration identifiers below are in a separate namespace and do not enter `AllowedPQAlgorithms`:
 
 | Field | Value |
 | --- | --- |
@@ -390,7 +409,7 @@ tx_message = keccak256(PQ_AUTH_TX_TYPE || rlp([
 ]))
 ```
 
-The post-quantum signature is verified over the 32 byte `tx_message` using `PQ_TX_CONTEXT`. 
+The post-quantum signature is verified over the 32 byte `tx_message` using `SIP5_ML_DSA_CONTEXT`. 
 When a classical signature is required, it is a recoverable secp256k1 signature over the same `tx_message`. 
 The recovered address MUST equal `sender`, and the EIP's low `s` rule applies.
 
@@ -487,7 +506,7 @@ set_key_message = keccak256(SET_PQ_KEY_TX_TYPE || rlp([
 ```
 
 The payer is authenticated under the mode that applies to `payer` at the current height, using the same permitted signature combinations as an ordinary transaction. 
-A payer post-quantum signature is verified over `set_key_message` using `PQ_TX_CONTEXT`. 
+A payer post-quantum signature is verified over `set_key_message` using `SIP5_ML_DSA_CONTEXT`. 
 A payer classical signature is a recoverable secp256k1 signature over the same message and MUST recover `payer`.
 
 `payer_alg_id` MUST equal zero when `PQBinding[payer] = null` and MUST otherwise equal the algorithm identifier in the payer's binding.
@@ -778,11 +797,13 @@ Every RPC implementation that exposes EVM state MUST expose equivalent methods f
 sei_getPQBinding(address, block_tag)
 sei_getPQAuthorizationMode(address, block_tag)
 sei_getPQParameters(block_tag)
+sei_getPendingSLHKey(address, block_tag)
 ```
 
 `sei_getPQBinding` returns `null` or the complete binding fields, the algorithm's deprecation state, and any announced deprecation height. 
 `sei_getPQAuthorizationMode` returns the mode obtained from the consensus mode table.
-`sei_getPQParameters` returns `H_reg`, `H_Q`, `G_cutoff_notice`, `G_deprecate`, `AllowedPQAlgorithms`, `AlgorithmDeprecations`, `MaxPQAuthBytesPerBlock`, and `MaxPQCreateProbes`. The ordinary transaction receipt RPC response for a successful `CreatePQAccountTx` MUST include the selected 20 byte `createdPQAddress`.
+`sei_getPQParameters` returns `H_reg`, `H_Q`, `H_V`, `G_cutoff_notice`, `G_validator_notice`, `G_deprecate`, `AllowedPQAlgorithms`, `AlgorithmDeprecations`, `MaxPQAuthBytesPerBlock`, and `MaxPQCreateProbes`. The ordinary transaction receipt RPC response for a successful `CreatePQAccountTx` MUST include the selected 20 byte `createdPQAddress`. Consensus RPC MUST expose each validator's active consensus key type and any pending key change.
+`sei_getPendingSLHKey` returns `null` or the pending profile identifier, public key, and registration nonce. Consensus RPC MUST likewise expose a validator operator's pending SLH-DSA key, if any, without returning its proof signature.
 
 RPC responses are informational. Transaction validity is determined from consensus state at the execution block.
 
@@ -803,6 +824,9 @@ Registry access during transaction validation is also not an EVM `SLOAD`. This S
 | `G_binding_create[alg_id]` | Creation of a persistent binding |
 | `G_binding_replace[alg_id]` | Replacement of a persistent binding |
 | `G_create_probe` | One account and binding lookup during assigned address selection |
+| `G_slh_pop_verify[profile]` | One SLH-DSA registration proof verification |
+| `G_slh_pending_write` | Creation or replacement of one pending SLH-DSA key record |
+| `G_slh_native_byte` | Each byte of a canonical native validator SLH-DSA registration message |
 
 The activation release MUST fix every value and publish reproducible benchmarks across all supported client implementations and validator architectures.
 
@@ -858,12 +882,146 @@ Any design that moves keys to an authenticated external table, supplies key witn
 
 Gas alone is not a sufficient network bandwidth limit unless the gas schedule is calibrated to the full transaction envelope. 
 Every block MUST also enforce `MaxPQAuthBytesPerBlock`, measured over the canonical encoded sender, algorithm, public key, and signature fields introduced by this SIP, including their RLP prefixes.
+SLH-DSA registration public keys and proofs, including their transaction or native message encoding overhead, count toward this limit even though they cannot authorize transactions or votes.
 
 ML-DSA-44 adds 2,420 signature bytes per post-quantum transaction. 
 At 200,000 transactions per second, signatures alone would require approximately 484 MB per second before transaction encoding, propagation overhead, erasure coding, or replication. We therefore note the need for a different mechanism to maintain throughput.
 
 Governance MUST set `MaxPQAuthBytesPerBlock` from measured propagation and storage limits. A finite `H_Q` MUST NOT be scheduled on the assumption that a future non-interactive aggregation method for ML-DSA or another lattice signature will become available. 
 No such method is part of this SIP.
+
+### **Validator Consensus Signatures**
+
+Validator consensus keys are separate from EVM account `PQBinding`. The active validator set already identifies each validator by a consensus public key and voting power. This SIP adds the `ml_dsa_44` consensus key type using the exact public key, signature, and pure ML-DSA verification profile above. A validator that enters the active set with this key type signs only with that key; there is no dual-signature consensus envelope or fallback to its old Ed25519 key.
+
+The validator's staking operator identity, delegations, and voting power survive a consensus key rotation. Its 20 byte consensus address changes to `sha256(pk_pq)[0:20]` for an ML-DSA-44 key. The new address MUST be unused by another active validator and MUST NOT conflict with an address still retained for historical evidence. Nodes MUST retain the old consensus key, address, operator mapping, and effective-height history for as long as that history is needed to verify admissible evidence or historical certificates. The EVM address registry MUST NOT be consulted to verify a consensus signature.
+
+From `H_reg`, the native `MsgCreateValidator` path MAY register an ML-DSA-44 consensus key. This SIP also adds an operator-authorized native `MsgRotateConsKey` with the following fields:
+
+```text
+operator_address: bytes20
+old_consensus_address: bytes20
+validator_key_nonce: uint64
+new_alg_id: uint8
+new_pk_pq: bytes
+current_key_signature: bytes
+new_key_pop: bytes
+```
+
+The staking operator MUST authorize the native transaction under the chain's ordinary operator rules. The current consensus key MUST additionally authorize a rotation. The proposed new key MUST prove possession. `new_alg_id` MUST equal `ML_DSA_44_ID` in the initial profile; `new_pk_pq` and `new_key_pop` MUST have the canonical 1,312 and 2,420 byte encodings. `old_consensus_address` MUST identify the operator's current key when the transaction executes. `validator_key_nonce` starts at zero on an operator's first validator creation, increases by exactly one on each later key registration or rotation, and is never reset when a validator leaves or rejoins the set. It is consumed when a valid creation or rotation transaction executes, not when the validator-set update becomes active. Only one rotation for an operator may be pending at a time. Before this SIP moves to Final, the activation release MUST pin the protobuf type URL, field numbers, and canonical wire encoding of `MsgRotateConsKey` and the new `validator_key_nonce` and `new_key_pop` fields in `MsgCreateValidator`.
+
+For creation, the new-key proof is carried by `MsgCreateValidator` with `old_consensus_address` empty and the operator's next valid `validator_key_nonce`, which is zero only on its first creation. For rotation, both signatures are required. Let `operator_address` be the exact 20 raw bytes of the staking operator address and `consensus_chain_id` the exact UTF-8 bytes of the consensus chain ID. Define:
+
+```text
+validator_key_fields = rlp([
+    consensus_chain_id,
+    operator_address,
+    old_consensus_address,
+    validator_key_nonce,
+    new_alg_id,
+    new_pk_pq
+])
+
+validator_rotate_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_VAL_ROTATE || validator_key_fields
+)
+
+validator_pop_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_VAL_POP || validator_key_fields
+)
+```
+
+On a rotation from Ed25519, `current_key_signature` is the canonical 64 byte Ed25519 signature of `validator_rotate_message` under the current consensus key. On a rotation from ML-DSA-44, it verifies under the current consensus key with `VerifyPQ`. `new_key_pop` verifies under `new_pk_pq` over `validator_pop_message`. On creation, the empty old address and the operator's next nonce are included in the proof message. A transaction with a stale old key, reused nonce, invalid operator authorization, or invalid proof is rejected. Once an operator has used an ML-DSA-44 consensus key, it MUST NOT rotate back to a classical consensus key. New-key registration and rotation take effect only when the normal validator-set update becomes active; until then the old key signs, and a validator MUST NOT sign the same consensus step with both keys.
+
+For each validator-signed proposal or vote, let `consensus_sign_bytes` be the exact canonical bytes currently passed to the consensus signature verifier, excluding the signature. The message signed by an ML-DSA-44 validator is:
+
+```text
+validator_sign_message = keccak256(
+    SIP5_AUTH_PREFIX ||
+    AUTH_KIND_VAL_SIGN ||
+    rlp([consensus_sign_bytes])
+)
+```
+
+For proposals, prevotes, and precommits, `consensus_sign_bytes` are the existing length-delimited canonical sign bytes. They bind the consensus chain ID, message type, height, and round. The ML-DSA-44 consensus key type MAY implement the outer digest in its sign and verify methods without changing those sign bytes. Every constituent signature in a commit MUST be verified against the key and voting power in the validator set for its signed height, with each signer counted once. Any other enabled validator signature path, including vote extensions, MUST use an explicitly pinned, purpose-separated signing encoding with cross-client vectors before it can accept ML-DSA-44 signatures. A finite `H_V` MUST NOT be scheduled while an enabled path still requires Ed25519. `VerifyPQ` verifies `validator_sign_message` with the key active for the object's referenced height.
+
+`H_V` is the first consensus signing height whose active validator set permits only post-quantum keys. Before `H_V`, Ed25519 and ML-DSA-44 validators MAY coexist, each verified under its own active key type. An Ed25519 proposal, vote, extension, or certificate constituent signed for a height at or after `H_V` is invalid even if its signature verifies; earlier signed objects remain subject to their historical rules. A validator creation, reactivation, or rotation that would put a classical key into the active set at or after `H_V` is invalid. A finite `H_V` MAY be scheduled only when every member of the active set and every pending validator-set update has an ML-DSA-44 key. From scheduling onward, an update that would introduce a classical key is invalid. Validators that have not rotated must leave the active set before scheduling; their staking records are not deleted.
+
+If `h` is the block height at which a governance update executes, a first finite `H_V` or an acceleration MUST satisfy `new_H_V >= h + G_validator_notice`. A finite `H_V` MAY be postponed only before it takes effect. Once the cutoff has taken effect, governance MUST NOT reactivate classical validator consensus signing under this SIP. A reduction in `G_validator_notice` follows the same delayed-effect rule as a reduction in `G_cutoff_notice`.
+
+The consensus implementation MUST add the new key and signature encodings to validator sets, signing state, proposals, votes, commits, vote extensions, evidence, peer messages, state sync, and light-client verification. It MUST raise fixed Ed25519-sized signature, commit, evidence, block, and gossip limits to account for 2,420 byte signatures and publish measured verification latency and certificate sizes before a finite `H_V` is scheduled. These signatures are consensus traffic and are not charged through `PQGasSchedule` or counted under `MaxPQAuthBytesPerBlock`.
+
+Historical commits and evidence are verified with the key and rules at their signed height. Evidence first included in a block at or after `H_V` that relies on a classical signature from a height before `H_V` MUST NOT trigger slashing; previously committed evidence remains valid. This prevents a later quantum attacker from forging an old conflicting vote and presenting it as fresh evidence. A new light client seeking post-quantum authentication MUST begin from an independently trusted checkpoint at or after `H_V`. An old Ed25519 commit does not retroactively become post-quantum secure.
+
+The EOA `AlgorithmDeprecations` map does not automatically disable a validator consensus key type. Retiring ML-DSA-44 for validators requires a coordinated consensus upgrade, a replacement post-quantum verifier, migration of the active committee, and an explicit cutoff that never falls back to Ed25519.
+
+### **SLH-DSA Key Pre-Registration**
+
+From `H_reg`, an EVM address MAY pre-register an `SLH-DSA-SHA2-192s` public key and a validator operator MAY pre-register an `SLH-DSA-SHA2-192f` public key. These are FIPS 205 pre-registration profiles, not members of `AllowedPQAlgorithms` or active validator consensus key types. Each public key is exactly 48 bytes. An SLH-DSA signature is accepted under this SIP only as the proof of possession described below: it MUST NOT authorize an EOA transaction, payer or target action, EIP-7702 tuple, validator proposal or vote, or active key rotation.
+
+The protocol stores `PendingSLHKey[address]` and `PendingValidatorSLHKey[operator_address]` separately from `PQBinding` and the active validator set. Each pending record contains its profile identifier, canonical 48 byte public key, and `registration_nonce`. The first registration for an owner uses nonce zero; each replacement uses the stored nonce plus one. The counter is retained if the owner leaves and rejoins the validator set. Apart from ordinary transaction nonce and fee effects, a registration changes only the pending record. It does not change an account's authorization mode, a validator's consensus key or address, or either cutoff.
+An unbound EOA with only a pending SLH-DSA key remains `INVALID` after `H_Q`, and a validator with only a pending SLH-DSA key does not satisfy the active-key requirement at `H_V`.
+
+An EVM account registers through the following typed transaction:
+
+```text
+REGISTER_SLH_KEY_TX_TYPE || rlp([
+    chain_id,
+    payer_nonce,
+    max_priority_fee_per_gas,
+    max_fee_per_gas,
+    gas_limit,
+    payer,
+    address,
+    registration_nonce,
+    slh_profile_id,
+    pk_slh,
+    payer_alg_id,
+    payer_classical_signature,
+    payer_pq_signature,
+    auth_classical_signature,
+    auth_pq_signature,
+    pop
+])
+```
+
+`payer` and `address` MUST each be exactly 20 bytes, `chain_id` MUST equal the current chain ID, and `slh_profile_id` MUST equal `SLH_SHA2_192S_PRE_ID`. The payer signs the transaction type byte and RLP encoding of all fields through `payer_alg_id`, hashed with Keccak-256, and is checked under the same payer mode, nonce, balance, and fee rules as `SetPQKeyTx`. The target is checked under its current authorization mode: `LEGACY` requires its classical signature; a bound account uses the same required combination of current signatures as the target authorization table above. `INVALID` and `ALGORITHM_DISABLED` accounts cannot register. The target signatures authorize the following digest, and every non-empty signature MUST verify. If `payer = address`, valid payer authentication also serves as target authorization and both `auth_*` fields MUST be empty, as for `SetPQKeyTx`.
+An `auth_classical_signature` MUST recover `address` from `slh_user_auth_message`; an `auth_pq_signature` MUST verify under the currently active binding over that message.
+
+```text
+slh_user_fields = rlp([
+    chain_id, address, registration_nonce, slh_profile_id, pk_slh
+])
+slh_user_auth_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_SLH_USER_BIND || slh_user_fields
+)
+slh_user_pop_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_SLH_USER_POP || slh_user_fields
+)
+```
+
+The 16,224 byte `pop` MUST verify under `pk_slh` over the 32 byte `slh_user_pop_message` using pure `SLH-DSA-SHA2-192s` and `ctx = SIP5_SLH_PRE_CONTEXT`. It is a registration proof only.
+
+A validator operator registers through a native `MsgRegisterValidatorSLHKey` carrying `operator_address`, `current_consensus_address`, `registration_nonce`, `slh_profile_id`, `pk_slh`, `current_key_signature`, and `pop`. `slh_profile_id` MUST equal `SLH_SHA2_192F_PRE_ID`. The operator MUST authorize the native transaction, and its current active consensus key MUST sign `slh_val_auth_message` below using its current Ed25519 or ML-DSA-44 verification rule. `current_consensus_address` MUST match the key active for that operator when the transaction executes. The 35,664 byte `pop` MUST verify under `pk_slh` over `slh_val_pop_message` using pure `SLH-DSA-SHA2-192f` and `ctx = SIP5_SLH_PRE_CONTEXT`.
+
+```text
+slh_val_fields = rlp([
+    consensus_chain_id,
+    operator_address,
+    current_consensus_address,
+    registration_nonce,
+    slh_profile_id,
+    pk_slh
+])
+slh_val_auth_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_SLH_VAL_BIND || slh_val_fields
+)
+slh_val_pop_message = keccak256(
+    SIP5_AUTH_PREFIX || AUTH_KIND_SLH_VAL_POP || slh_val_fields
+)
+```
+
+Both operations MUST reject wrong profiles, lengths, encodings, nonces, chain IDs, and signatures before changing pending state. Cheap syntax, state, fee, and current-key authorization checks MUST precede SLH-DSA proof verification. The verifier MUST use pure SLH-DSA, not HashSLH-DSA or an external pre-hash mode. The full signature bytes, proof verification, and pending state write MUST be charged: the EVM transaction uses `G_auth_byte`, while the native validator message uses `G_slh_native_byte`. The registration proof and key bytes count toward `MaxPQAuthBytesPerBlock`, which MUST admit at least one valid validator pre-registration message. The activation release MUST pin native message wire fields, exact gas charges, limits, and cross-client vectors before this SIP moves to Final. This SIP defines no activation of a pending SLH-DSA key. A later activation mechanism may refer to the stored key whose proof was verified at registration, but MUST require fresh authorization by the then-current active key and MUST NOT treat pre-registration alone as authority.
 
 ## **Rationale**
 
@@ -888,6 +1046,10 @@ The registry makes verification direct:
 Storing the key in a dedicated registry also avoids overloading the EVM code field. 
 This matters for accounts that already use, or may later use, EIP-7702 delegation. 
 Draft native key delegation proposals that place the key in account code do not provide the staged global cutoff, mode transition, or independent code delegation semantics required here.
+
+### **Why Rotate Validator Consensus Keys**
+
+Validator sets already carry a consensus public key and voting power, so validator signing does not need the EVM address-indexed registry. Rotation preserves the operator and stake while changing the consensus address. A separate validator cutoff prevents an Ed25519 key from remaining a consensus-signing path after migration.
 
 ### **Why Use an Explicit Sender**
 
@@ -969,6 +1131,9 @@ Existing addresses, balances, nonces, storage, contract relationships, and EIP-7
 This SIP is intentionally not backward compatible with indefinite classical EOA origination. An unbound EOA cannot originate transactions after `H_Q`. 
 Applications that assume every 20 byte address can always initiate a transaction must handle `INVALID` and `ALGORITHM_DISABLED` accounts.
 
+Validator consensus key rotation changes consensus addresses and signature sizes. Operator identities and delegations remain intact, but nodes, remote signers, explorers, and light clients must understand the new key type. Historical proofs still use the key active at their signed height.
+SLH-DSA pre-registration adds pending state and a new transaction type but does not change active account or validator authorization.
+
 Contract accounts and account abstraction systems are not directly changed. 
 They are not automatically protected either. A contract wallet that verifies ECDSA internally remains vulnerable until its own authorization logic is upgraded.
 
@@ -978,7 +1143,7 @@ Activation should occur in three stages.
 
 ### **Stage 1: Registration Support**
 
-At `H_reg`, clients enable the registry, all three typed transactions, RPC methods, gas accounting, block byte accounting, and test vectors. `H_Q` may remain `NO_CUTOFF`.
+At `H_reg`, clients enable the registry, all four typed transactions, validator ML-DSA-44 keys and rotation, SLH-DSA key pre-registration, RPC methods, gas accounting, block byte accounting, and test vectors. `H_Q` and `H_V` may remain `NO_CUTOFF`. Validator nodes and remote signers MUST support the new consensus key type and its durable signing-state rules before an operator rotates.
 
 Wallets should support:
 
@@ -991,6 +1156,7 @@ Wallets should support:
 - confidential or ordering protected submission for deterministic derived address registration;
 - binding and deprecation queries;
 - key rotation;
+- SLH-DSA-SHA2-192s key pre-registration and pending-key queries;
 - clear warnings that early activation and missed cutoffs may be irreversible.
 
 Wallets MUST default a used EOA to immediate activation. They MUST default new user onboarding to `CreatePQAccountTx` unless the deterministic derived address is required and can remain undisclosed until ordering is fixed.
@@ -1004,11 +1170,15 @@ Infrastructure providers, exchanges, custodians, hardware vendors, and applicati
 - signature byte utilization per block;
 - registry growth;
 - malformed transaction and peer level abuse rates;
-- wallet and custody support.
+- wallet and custody support;
+- the fraction of active validator voting power on ML-DSA-44 keys, consensus signature verification latency, and certificate propagation size.
+- pending SLH-DSA key registrations and their verification and block-byte costs.
 
 At least one production sponsor or protocol fee grant path for users with no existing valid account MUST be operational before a finite `H_Q` is scheduled.
 
 ### **Stage 3: Global Cutoff**
+
+Governance schedules `H_V` after all active validators have rotated, the validator notice rule is satisfied, and consensus, light-client, state-sync, and evidence paths have been exercised on test networks. The validator cutoff SHOULD be active before the EOA cutoff takes effect.
 
 Governance schedules a finite `H_Q` only after the mechanism has been deployed, audited, exercised on test networks, and supported by critical infrastructure. 
 The on-chain update MUST satisfy `G_cutoff_notice`, the operational process cannot waive that consensus rule. 
@@ -1024,6 +1194,7 @@ The following rules are non-consensus policy recommendations.
 
 - Perform type, length, canonical encoding, chain ID, mode, binding, nonce, balance, fee, and block byte limit checks before cryptographic verification.
 - Rate limit `PQAuthTx` and `SetPQKeyTx` per peer and per claimed sender or target.
+- Rate limit `RegisterSLHKeyTx` per peer and per claimed target before expensive proof verification.
 - Cache successful and failed verification results by transaction hash.
 - Retain at most one replacement candidate for a given payer and payer nonce, following ordinary fee bump rules.
 - Limit the number of queued binding updates for one target.
@@ -1065,7 +1236,15 @@ Before activation, the client repository MUST contain shared cross-client vector
 - initial and advanced cutoff scheduling at exactly, below, and above `G_cutoff_notice`;
 - delayed effectiveness of a `G_cutoff_notice` reduction;
 - priority ordered mode evaluation when `H_Q` is reduced below a stored `activate_height`;
-- candidate probe and persistent binding gas accounting.
+- candidate probe and persistent binding gas accounting;
+- validator creation and rotation with operator authorization, current-key authorization, new-key proof of possession, stale nonce, and pending-update rejection;
+- CometBFT proposal, prevote, precommit, vote-extension, commit, evidence, and light-client verification with ML-DSA-44 keys;
+- mixed validator key sets before `H_V`, post-cutoff rejection of classical keys, notice and height boundaries, and historical-key lookup;
+- rejection of newly included pre-cutoff classical-signature slashing evidence after `H_V`;
+- enlarged consensus message and block limits under worst-case validator counts;
+- valid and invalid SLH-DSA-SHA2-192s and 192f registration proofs, nonces, chain replay, replacement, and pending-state queries;
+- rejection of pending SLH-DSA keys for transactions, EIP-7702, payer or target authorization, validator signing, and active rotation;
+- SLH-DSA registration gas and block authentication byte accounting.
 
 Consensus fuzzing MUST compare all supported clients on malformed RLP, malformed cryptographic encodings, and boundary values.
 
@@ -1082,7 +1261,7 @@ Accounts whose public keys have already been exposed should migrate first and sh
 ### **Public Key Exposure**
 
 An ordinary classical registration authorization reveals enough information to recover the secp256k1 public key. 
-Registration simultaneously installs the post-quantum key, but it is not safe against an attacker that can break ECDSA within the transactio -propagation window.
+Registration simultaneously installs the post-quantum key, but it is not safe against an attacker that can break ECDSA within the transaction propagation window.
 
 The hidden key migration path discussed in the Rationale would reduce this exposure but requires a separate complete proof system specification.
 
@@ -1102,6 +1281,7 @@ A client that substitutes a different ASCII string, HashML-DSA, or an external `
 
 Without proof of possession, an address could be bound to an unusable key or to a key controlled by another party. 
 Every initial binding and rotation therefore requires a signature under the proposed new key.
+SLH-DSA pre-registration likewise verifies possession before storing a pending key. The pending record conveys no signing authority, and replacing it requires the owner's current authorization and a higher registration nonce.
 
 ### **Rotation and Downgrade Resistance**
 
@@ -1160,6 +1340,7 @@ An implementation must not skip norm checks, normalize a malformed signature int
 An attacker can claim a funded sender and attach an invalid post-quantum signature. 
 Because the signature is invalid, the claimed account cannot be charged. 
 Cheap state and syntax checks, explicit byte limits, peer rate limits, verification caching, and calibrated gas are all required.
+SLH-DSA registration proofs are much larger than ML-DSA-44 signatures, so clients MUST check the current authorization and registration nonce before verifying a proof and enforce the block byte limit on both user and validator registrations.
 
 The persistent registry is also a state growth surface. Binding creation must be charged for the full public key and metadata, and the chain must monitor registry growth.
 Assigned address creation adds a bounded state probing surface. A party can dust predicted candidates to increase probe costs or make one attempt fail. 
@@ -1200,14 +1381,23 @@ The original EIP-7702 classical tuple permits `chain_id = 0`. This broad authori
 
 A user with no existing valid account cannot pay for its first native post-quantum account after `H_Q`. It needs an existing post-quantum payer, a protocol fee grant, or an external sponsor. Sponsor unavailability can therefore become an onboarding availability failure even when the cryptography and registry are working correctly.
 
+### **Validator Consensus Security**
+
+An exposed Ed25519 consensus public key can be attacked before its validator rotates. A compromised old key can forge votes until the new key enters the active set. Validators SHOULD rotate well before a practical attack and MUST retain their existing double-sign protection across key changes and restarts. Operator authorization alone cannot replace a current post-quantum consensus key because rotation also requires the current key signature.
+
+The validator cutoff protects new consensus messages, not historical Ed25519 commits. A quantum attacker could later forge old votes or an alternate historical commit, which is why classical-signature evidence first included after `H_V` is inadmissible for slashing and a new light client needs a trusted post-cutoff checkpoint. Suppressing late genuine evidence is a deliberate consequence of that rule. The 20 byte consensus address remains a truncated identifier and is not itself a post-quantum security proof.
+
+Larger signatures increase proposal, vote, commit, gossip, and evidence traffic. A validator cutoff is unsafe if verification latency or message-size limits prevent timely consensus. The activation release MUST benchmark those paths with the maximum supported validator set.
+
 ### **Other Classical Authorization**
 
-Disabling native EOA ECDSA does not disable classical signa tures inside contracts, bridges, multisignature systems, validator consensus, or application specific authorization. 
+Disabling native EOA ECDSA and validator consensus Ed25519 does not disable classical signatures inside contracts, bridges, multisignature systems, validator operator accounts, governance, or application specific authorization. 
 Those systems can remain takeover paths even when the originating EOA is post-quantum.
 
 ## **References**
 
 - National Institute of Standards and Technology, FIPS 204, *Module Lattice Based Digital Signature Standard*, 2024.
+- [National Institute of Standards and Technology, FIPS 205, *Stateless Hash-Based Digital Signature Standard*](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf), 2024.
 - EIP-2, *Homestead Hard fork Changes*.
 - EIP-1559, *Fee Market Change for ETH 1.0 Chain*.
 - EIP-2718, *Typed Transaction Envelope*.
@@ -1217,3 +1407,4 @@ Those systems can remain takeover paths even when the originating EOA is post-qu
 - EIP-191, *Signed Data Standard*.
 - EIP-8051, *Precompile for ML-DSA Signature Verification*, draft.
 - EIP-8164, *Native Key Delegation for EOAs*, draft.
+- [CometBFT, *Consensus Data Structures*](https://github.com/cometbft/cometbft/blob/main/spec/core/data_structures.md).
