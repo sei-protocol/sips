@@ -8,7 +8,7 @@
 | Reviewer | [Philip Su](mailto:philip@seinetwork.io)           |
 | Type | Standard (Core) |
 | Created | 07/27/2026 |
-| Status | Draft |
+| Status | Final |
 | Comments | https://github.com/sei-protocol/sips/discussions/15 |
 
 ## **Abstract**
