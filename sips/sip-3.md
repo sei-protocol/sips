@@ -8,7 +8,7 @@
 | Reviewer | [Bryan Tran](mailto:bryan@seinetwork.io)           |
 | Type | Standard (Core)                                    |
 | Created | 05/07/2025                                         |
-| Status | Living                                             |
+| Status | Implemented                                             |
 | Comments | https://github.com/sei-protocol/sips/discussions/9 |
 
 ## **Current State of Sei**
