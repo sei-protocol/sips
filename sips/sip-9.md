@@ -144,7 +144,7 @@ The [ALPN extension](https://www.rfc-editor.org/rfc/rfc7301.html#section-3) carr
 | --- | --- | --- |
 | Control | `sei-giga-control/2` | Kinds 0, 2, 3, 4, 5 and 6 |
 | Bulk | `sei-giga-bulk/2` | Kind 1 |
-| Sync | `sei-giga-sync/2` | Kinds 7 and 8 |
+| Sync | `sei-giga-sync/2` | Kinds 7, 8 and 9 |
 
 The proposed limits use KiB (1,024 bytes) and MiB (1,048,576 bytes). Count the encoded RPC message body before transport framing, separately for each request and each response message. Compression is disabled in this profile. Count concurrent open streams per initiating endpoint, peer session and kind. Releasing a stream releases its slot.
 
@@ -159,6 +159,7 @@ The proposed limits use KiB (1,024 bytes) and MiB (1,048,576 bytes). Count the e
 | 6 | `CONSENSUS` | Control | 3 MiB | 1 KiB | 10 |
 | 7 | `STREAM_FULL_COMMIT_QCS` | Sync | 1 KiB | 800 KiB | 1 |
 | 8 | `GET_BLOCK` | Sync | 10 KiB | 2 MiB | 10 |
+| 9 | `STREAM_VALIDATOR_ADDRS` | Sync | 4 KiB | 4 KiB | 2 |
 
 Use the network's existing Giga stream framing and RPC definitions after readiness. Reject unknown or misrouted kinds, excess streams and over-limit messages before dispatch or large allocation. Reset the affected stream if the codec permits safe recovery. Otherwise close the session. Do not reroute oversized objects to another plane.
 
