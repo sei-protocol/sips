@@ -6,7 +6,6 @@
 | Description | Sedna lets a sender distribute one signed transaction across several Autobahn lanes for reconstruction from committed lane blocks. |
 | Author | [Benjamin Marsh](mailto:ben@seinetwork.io), [Masih Derkani](mailto:masih@seinetwork.io), Alejandro Ranchal-Pedrosa |
 | Type | Standard (Core) |
-| Created | 12/24/2026 |
 | Status | Draft |
 | Requires | [SIP-6](./sip-6.md) |
 
